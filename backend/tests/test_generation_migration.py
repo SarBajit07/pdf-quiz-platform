@@ -11,7 +11,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
 
 
-async def test_generation_migration_requeues_legacy_jobs_and_pending_confirmations():
+async def test_generation_migrations_preserve_legacy_jobs_and_track_new_queue_times():
     url = os.getenv("TEST_DATABASE_URL")
     if not url:
         pytest.skip("Set TEST_DATABASE_URL to an isolated PostgreSQL test database")
@@ -86,6 +86,22 @@ async def test_generation_migration_requeues_legacy_jobs_and_pending_confirmatio
             assert connection.execute(sa.text("""
                 SELECT doc_type, doc_type_confidence FROM documents WHERE id = :id
             """), {"id": legacy_id}).one() == (None, None)
+
+            for revision in ("0004", "0005", "0006"):
+                revisions.get_revision(revision).module.upgrade()
+            query = sa.text("SELECT queued_at FROM jobs WHERE document_id = :id")
+            params = {"id": with_quiz_id}
+            previous_time = connection.execute(query, params).scalar_one()
+            revisions.get_revision("0007").module.upgrade()
+            assert connection.execute(query, params).scalar_one() == previous_time
+            known_count = connection.exec_driver_sql(
+                "SELECT count(*) FROM jobs WHERE queue_time_known"
+            ).scalar_one()
+            assert known_count == 0
+            inserted = connection.execute(sa.text("""
+                INSERT INTO jobs (document_id) VALUES (:id) RETURNING queue_time_known
+            """), params).scalar_one()
+            assert inserted is True
 
     engine = create_async_engine(url)
     try:

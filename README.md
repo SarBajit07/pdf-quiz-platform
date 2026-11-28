@@ -119,7 +119,7 @@ Set `LLM_PROVIDER`, `LLM_BASE_URL`, `LLM_API_KEY`, and `LLM_MODEL` for the prima
 OpenAI-compatible provider. The defaults use local Ollama. Optional fallback
 providers use `LLM_FALLBACKS` plus `GEMINI_API_KEY`, `GROQ_API_KEY`, or
 `OPENROUTER_API_KEY`. Only fallbacks with keys are used. Set rate and concurrency
-limits to match your provider. Apply migrations through `0005` before starting the new API
+limits to match your provider. Apply migrations through `0007` before starting the new API
 and worker. A `ready` document has a saved quiz and questions.
 
 ## Quiz experience
@@ -129,6 +129,11 @@ PDF upload, status tracking, type confirmation, quiz taking, results, and
 attempt review. It uses `http://localhost:8000/api/v1` by default. Set
 `NEXT_PUBLIC_API_URL` before building if the API has another public URL.
 Tokens are kept in browser session storage.
+
+After upload, the progress panel and library show the current generation stage,
+pages read, and elapsed time. The workspace polls every three seconds while work
+is active. The worker saves its stage in PostgreSQL so it is available after a
+page reload. Older runs with an uncertain queue time omit elapsed time.
 
 The API serves questions without answers at `GET /api/v1/documents/{id}/quiz`.
 `POST /api/v1/quizzes/{id}/attempts` scores MCQs. Attempts can be listed and

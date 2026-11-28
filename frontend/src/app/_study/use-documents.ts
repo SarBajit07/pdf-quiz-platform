@@ -6,6 +6,22 @@ export function useDocuments(setError: (error: string) => void) {
   const sequence = useRef(0);
   const [docs, setDocs] = useState<Doc[]>([]);
   const hasActiveDocuments = docs.some((d) => ["queued", "processing"].includes(d.status));
+  const addUploadedDocument = (document: Doc) => {
+    sequence.current++;
+    setDocs((current) => [document, ...current.filter((item) => item.id !== document.id)]);
+  };
+  const markDocumentQueued = (documentId: string) => {
+    sequence.current++;
+    setDocs((current) => current.map((document) => {
+      if (document.id !== documentId) return document;
+      return {
+        ...document,
+        status: "queued",
+        progress: { stage: "queued", elapsed_seconds: 0 },
+        error_message: null,
+      };
+    }));
+  };
   const load = useCallback(async () => {
     const id = ++sequence.current;
     try {
@@ -32,5 +48,5 @@ export function useDocuments(setError: (error: string) => void) {
       window.clearTimeout(timer);
     };
   }, [hasActiveDocuments, load]);
-  return { docs, load };
+  return { docs, load, addUploadedDocument, markDocumentQueued };
 }

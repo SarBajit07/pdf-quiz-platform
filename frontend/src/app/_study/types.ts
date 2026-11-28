@@ -1,12 +1,17 @@
+export type DocumentStatus = "queued" | "processing" | "needs_confirmation" | "ready" | "failed";
+
+export type ProgressStage = DocumentStatus | "extracting" | "classifying" | "generating" | "retrying";
+
 export type Doc = {
   id: string;
   filename: string;
-  status: string;
+  status: DocumentStatus;
   doc_type: string | null;
   doc_type_source: "auto" | "user";
   page_count: number;
   generated_question_count: number | null;
   error_message: string | null;
+  progress: { stage: ProgressStage; elapsed_seconds: number | null } | null;
 };
 export type Question = {
   id: string;

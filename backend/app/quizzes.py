@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from app.auth import Session, get_current_user
+from app.documents import requeue_generation
 from app.models import Attempt, Document, Job, Question, Quiz, User
 
 router = APIRouter(prefix="/api/v1", tags=["quizzes"])
@@ -95,10 +96,7 @@ async def regenerate_quiz(
         raise HTTPException(404, "Document not found")
     if document.status in {"queued", "processing", "needs_confirmation"}:
         raise HTTPException(409, f"Document is {document.status}")
-    document.status = job.status = "queued"
-    document.error_message = job.error = None
-    job.attempts_count = 0
-    job.next_attempt_at = job.started_at = job.finished_at = None
+    requeue_generation(document, job)
     await session.commit()
     return {"document_id": str(document.id), "status": "queued"}
 

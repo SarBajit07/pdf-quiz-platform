@@ -39,12 +39,12 @@ export function QuizSession({
   initial,
   documentStatus,
   onBack,
-  reload,
+  onRegenerated,
 }: {
   initial: Quiz;
   documentStatus: string | undefined;
   onBack: () => void;
-  reload: () => Promise<void>;
+  onRegenerated: (documentId: string) => void;
 }) {
   const [{ quiz, attempt, answers }, dispatch] = useReducer(reducer, {
     quiz: initial,
@@ -94,9 +94,10 @@ export function QuizSession({
     });
   const regenerate = () =>
     void run(async () => {
-      await request("/quizzes/" + quiz.id + "/regenerate", { method: "POST" });
-      onBack();
-      await reload();
+      const queued = await request<{ document_id: string }>(
+        "/quizzes/" + quiz.id + "/regenerate", { method: "POST" },
+      );
+      onRegenerated(queued.document_id);
     });
   return (
     <>

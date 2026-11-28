@@ -159,6 +159,11 @@ class Job(Record, Base):
         sa.ForeignKey("documents.id", ondelete="CASCADE"), index=True
     )
     status: Mapped[str] = mapped_column(server_default="queued")
+    phase: Mapped[str | None]
+    queued_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.func.now()
+    )
+    queue_time_known: Mapped[bool] = mapped_column(server_default=sa.true())
     attempts_count: Mapped[int] = mapped_column(server_default="0")
     started_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
@@ -168,5 +173,8 @@ class Job(Record, Base):
         sa.CheckConstraint(
             "status IN ('queued','processing','needs_confirmation','ready','failed')",
             name="ck_job_status",
+        ),
+        sa.CheckConstraint(
+            "phase IN ('extracting','classifying','generating')", name="ck_job_phase"
         ),
     )

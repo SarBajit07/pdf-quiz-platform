@@ -16,7 +16,7 @@ from app import worker
 from app.core.config import settings
 from app.core.security import make_token
 from app.database import get_session
-from app.documents import delete_document, extract_pages
+from app.documents import delete_document, document_response, extract_pages
 from app.llm import LLMClient
 from app.main import app
 from app.models import Document, DocumentPage, Job, PendingFileDeletion, Question, Quiz, User
@@ -200,16 +200,20 @@ async def test_upload_worker_failure_and_ownership(document_sessions, tmp_path, 
             assert response.status_code == 201
             document_id = response.json()["id"]
             assert response.json()["status"] == "queued"
-            # Simulate a worker that died after claiming the durable job.
+            progress = response.json()["progress"]
+            assert progress["stage"] == "queued" and progress["elapsed_seconds"] >= 0
+            # Simulate an old job whose worker died after claiming it.
             async with document_sessions.begin() as session:
                 job = await session.scalar(select(Job))
                 job.status = "processing"
                 job.started_at = datetime.now(UTC) - timedelta(minutes=16)
                 job.attempts_count = 1
+                job.queue_time_known = False
             assert await process_next_job(document_sessions)
             result = await client.get(f"/api/v1/documents/{document_id}", headers=headers)
             assert result.json()["status"] == "failed"
             assert result.json()["page_count"] == 1
+            assert result.json()["progress"] == {"stage": "failed", "elapsed_seconds": None}
             async with document_sessions() as session:
                 page = await session.scalar(select(DocumentPage))
                 assert page.page_number == 1 and not page.has_text
@@ -266,6 +270,7 @@ async def test_worker_retries_with_backoff_and_stops(document_sessions, monkeypa
                 assert calls == attempt
                 break
             assert job.status == document.status == "queued"
+            assert document_response(document, None, job).progress.stage == "retrying"
             assert (job.next_attempt_at - job.finished_at).total_seconds() == (
                 settings.extraction_retry_seconds * 2 ** (attempt - 1)
             )
@@ -314,11 +319,26 @@ async def test_worker_stores_text_with_nul_characters(document_sessions, monkeyp
 async def test_worker_saves_quiz_before_ready(document_sessions, monkeypatch):
     from app.generation import GeneratedQuiz
 
+    async def assert_stage(expected, page_count):
+        async with document_sessions() as session:
+            document = await session.get(Document, document_id)
+            job = await session.scalar(select(Job).where(Job.document_id == document_id))
+            assert document.status == job.status == "processing"
+            assert document.page_count == page_count
+            progress = document_response(document, None, job).progress
+            assert progress.stage == expected and progress.elapsed_seconds >= 0
+
     async def extracted_pages(path):
+        await assert_stage("extracting", 0)
         return ["Photosynthesis converts sunlight into chemical energy in plant leaves. "
                 "Chlorophyll absorbs sunlight and the process releases oxygen."]
 
+    async def classify(pages, client):
+        await assert_stage("classifying", 1)
+        return "notes", 0.9
+
     async def generated(pages, count, difficulty, client):
+        await assert_stage("generating", 1)
         assert count == 5 and difficulty == "easy"
         return GeneratedQuiz([{
             "text": "What does chlorophyll absorb in plant leaves?",
@@ -330,13 +350,14 @@ async def test_worker_saves_quiz_before_ready(document_sessions, monkeypatch):
         }], "fixture-model")
 
     monkeypatch.setattr(worker, "run_extractor", extracted_pages)
+    monkeypatch.setattr(worker, "classify_document", classify)
     monkeypatch.setattr(worker, "generate_notes", generated)
     async with document_sessions.begin() as session:
         user = User(email=f"{uuid4()}@example.com", password_hash="test")
         session.add(user)
         await session.flush()
         document = Document(user_id=user.id, filename="notes.pdf", storage_path="notes.pdf",
-                            size_bytes=100, page_count=0, doc_type="notes", doc_type_source="user",
+                            size_bytes=100, page_count=0, doc_type_source="auto",
                             num_questions=5, difficulty="easy")
         session.add(document)
         await session.flush()
@@ -366,6 +387,18 @@ async def test_worker_saves_quiz_before_ready(document_sessions, monkeypatch):
             assert detail.json() == listing.json()[0]
             assert detail.json()["num_questions"] == 5
             assert detail.json()["generated_question_count"] == 1
+            assert detail.json()["progress"]["stage"] == "ready"
+            assert detail.json()["progress"]["elapsed_seconds"] >= 0
+            async with document_sessions.begin() as session:
+                job = await session.scalar(select(Job).where(Job.document_id == document_id))
+                job.queue_time_known = False
+            assert (await client.post(
+                f"/api/v1/quizzes/{quiz.id}/regenerate", headers=headers,
+            )).status_code == 202
+            requeued = await client.get(f"/api/v1/documents/{document_id}", headers=headers)
+            assert requeued.json()["progress"]["stage"] == "queued"
+            assert requeued.json()["progress"]["elapsed_seconds"] >= 0
+            assert requeued.json()["generated_question_count"] == 1
     finally:
         app.dependency_overrides.pop(get_session, None)
 
@@ -476,6 +509,7 @@ async def test_low_confidence_requires_owner_confirmation(document_sessions, mon
             )
             assert response.status_code == 200
             assert response.json()["status"] == "queued"
+            assert response.json()["progress"]["stage"] == "queued"
             assert response.json()["doc_type_source"] == "user"
     finally:
         app.dependency_overrides.clear()

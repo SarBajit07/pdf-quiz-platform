@@ -6,22 +6,34 @@ import type { Quiz } from "./types";
 import { QuizSession } from "./quiz-session";
 import { UploadForm } from "./upload-form";
 import { Notice } from "./notice";
+import {
+  DocumentProgressPanel,
+  DocumentTypeActions,
+  ProgressDetails,
+  progressLabel,
+} from "./document-progress";
 export function Workspace() {
   const { request } = useAuth();
   const { busy, error, setError, run } = useAction();
-  const { docs, load } = useDocuments(setError);
+  const { docs, load, addUploadedDocument, markDocumentQueued } = useDocuments(setError);
   const [quiz, setQuiz] = useState<Quiz | null>(null);
+  const [trackedId, setTrackedId] = useState<string>();
+  const tracked = docs.find((doc) => doc.id === trackedId) ?? docs.find(
+    (doc) => ["queued", "processing", "needs_confirmation"].includes(doc.status),
+  );
   const quizDocumentStatus = docs.find((doc) => doc.id === quiz?.document_id)?.status;
   const open = (id: string) =>
     void run(async () =>
       setQuiz(await request<Quiz>("/documents/" + id + "/quiz")),
     );
-  const confirmType = (id: string, selected: string) =>
+  const confirmType = (id: string, selected: "notes" | "exam") =>
     void run(async () => {
       await request("/documents/" + id + "/type", {
         method: "PATCH",
         body: JSON.stringify({ doc_type: selected }),
       });
+      markDocumentQueued(id);
+      setTrackedId(id);
       await load();
     });
   const remove = (id: string) => {
@@ -54,7 +66,12 @@ export function Workspace() {
               initial={quiz}
               documentStatus={quizDocumentStatus}
               onBack={() => setQuiz(null)}
-              reload={load}
+              onRegenerated={(id) => {
+                markDocumentQueued(id);
+                setTrackedId(id);
+                setQuiz(null);
+                void load();
+              }}
             />
           ) : (
             <>
@@ -65,7 +82,18 @@ export function Workspace() {
                   <p>Text-based PDFs work best.</p>
                 </div>
               </div>
-              <UploadForm load={load} />
+              <UploadForm onUploaded={(document) => {
+                setTrackedId(document.id);
+                addUploadedDocument(document);
+              }} />
+              {tracked && (
+                <DocumentProgressPanel
+                  document={tracked}
+                  busy={busy}
+                  onSelectType={(type) => confirmType(tracked.id, type)}
+                  onOpen={() => open(tracked.id)}
+                />
+              )}
               <div className="heading library-heading">
                 <div>
                   <p className="eyebrow">RECENT WORK</p>
@@ -86,32 +114,25 @@ export function Workspace() {
                       <div className="pdf">PDF</div>
                       <div className="doc-main">
                         <h3>{d.filename}</h3>
-                        <p>
-                          {d.page_count || "—"} pages ·{" "}
-                          {d.doc_type ?? "detecting type"}
-                          {d.generated_question_count !== null
-                            ? " · " + d.generated_question_count + " questions"
-                            : ""}
-                        </p>
+                        {(d.doc_type || d.generated_question_count !== null) && (
+                          <p>{[d.doc_type, d.generated_question_count == null
+                            ? null
+                            : `${d.generated_question_count} questions`,
+                          ].filter(Boolean).join(" · ")}</p>
+                        )}
+                        <ProgressDetails document={d} />
                         {d.error_message && (
                           <p className="warning">{d.error_message}</p>
                         )}
-                        {(d.status === "needs_confirmation" ||
-                          (d.doc_type_source === "auto" && ["ready", "failed"].includes(d.status))) && (
-                          <div className="confirm">
-                            {d.status === "needs_confirmation" ? "Confirm type" : "Change type"}
-                            <button disabled={busy || (d.status === "ready" && d.doc_type === "notes")} onClick={() => confirmType(d.id, "notes")}>
-                              Notes
-                            </button>
-                            <button disabled={busy || (d.status === "ready" && d.doc_type === "exam")} onClick={() => confirmType(d.id, "exam")}>
-                              Exam
-                            </button>
-                          </div>
-                        )}
+                        <DocumentTypeActions
+                          document={d}
+                          busy={busy}
+                          onSelect={(type) => confirmType(d.id, type)}
+                        />
                       </div>
                       <div className="doc-actions">
                         <span className={"status " + d.status}>
-                          {d.status.replace("_", " ")}
+                          {progressLabel(d)}
                         </span>
                         {d.generated_question_count !== null && (
                           <button

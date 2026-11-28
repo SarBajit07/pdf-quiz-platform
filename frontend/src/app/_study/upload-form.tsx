@@ -4,7 +4,9 @@ import { uploadSchema } from "./form-schemas";
 import { useAuth } from "./session";
 import { useAction } from "./use-action";
 import { Notice } from "./notice";
-export function UploadForm({ load }: { load: () => Promise<void> }) {
+import type { Doc } from "./types";
+
+export function UploadForm({ onUploaded }: { onUploaded: (document: Doc) => void }) {
   const { request } = useAuth();
   const { busy, run, error, setError } = useAction();
   const {
@@ -29,9 +31,9 @@ export function UploadForm({ load }: { load: () => Promise<void> }) {
       body.append("doc_type", values.doc_type);
       body.append("num_questions", String(values.num_questions));
       body.append("difficulty", values.difficulty);
-      await request("/documents", { method: "POST", body });
+      const document = await request<Doc>("/documents", { method: "POST", body });
       resetField("file");
-      await load();
+      onUploaded(document);
     });
   });
   return (
@@ -120,7 +122,7 @@ export function UploadForm({ load }: { load: () => Promise<void> }) {
           </label>
         </div>
         <button className="primary" disabled={busy}>
-          Create my quiz <span>↗</span>
+          {busy ? "Uploading PDF…" : "Create my quiz"} <span aria-hidden="true">↗</span>
         </button>
       </form>
       <Notice message={error} dismiss={() => setError("")} />

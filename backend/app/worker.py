@@ -22,20 +22,22 @@ from app.models import Document, DocumentPage, Job, PendingFileDeletion, Questio
 logger = logging.getLogger(__name__)
 
 
-async def _claimed_job(session: AsyncSession, job_id: UUID, attempt: int) -> Job | None:
-    job = await session.get(Job, job_id, with_for_update=True)
-    if job is None or job.status != "processing" or job.attempts_count != attempt:
-        return None
-    return job
+async def _claimed_job(
+    session: AsyncSession, job_id: UUID, attempt: int, queued_at: datetime,
+) -> Job | None:
+    return await session.scalar(select(Job).where(
+        Job.id == job_id, Job.status == "processing", Job.attempts_count == attempt,
+        Job.queued_at == queued_at,
+    ).with_for_update())
 
 
 async def keep_job_alive(
-    job_id: UUID, attempt: int, sessions: async_sessionmaker[AsyncSession],
+    job_id: UUID, attempt: int, queued_at: datetime, sessions: async_sessionmaker[AsyncSession],
 ) -> None:
     while True:
         await asyncio.sleep(60)
         async with sessions() as session, session.begin():
-            job = await _claimed_job(session, job_id, attempt)
+            job = await _claimed_job(session, job_id, attempt, queued_at)
             if job is None:
                 return
             job.started_at = datetime.now(UTC)
@@ -90,15 +92,19 @@ async def process_next_job(
         document = await session.get(Document, job.document_id)
         if job.attempts_count >= settings.extraction_max_retries + 1:
             job.status = document.status = "failed"
+            job.phase = None
             job.error = document.error_message = "Processing retry limit reached"
             job.finished_at = now
             job.next_attempt_at = None
             return True
         job.status = "processing"
+        job.phase = "extracting"
         job.started_at = now
         job.finished_at = job.next_attempt_at = None
         job.attempts_count += 1
-        job_id, document_id, attempt = job.id, job.document_id, job.attempts_count
+        job_id, document_id, attempt, queued_at = (
+            job.id, job.document_id, job.attempts_count, job.queued_at,
+        )
         document.status = "processing"
         document.error_message = None
         path = document.storage_path
@@ -106,7 +112,7 @@ async def process_next_job(
         count = document.num_questions
         difficulty = document.difficulty
 
-    heartbeat = asyncio.create_task(keep_job_alive(job_id, attempt, sessions))
+    heartbeat = asyncio.create_task(keep_job_alive(job_id, attempt, queued_at, sessions))
     classification = None
     try:
         async with sessions() as session:
@@ -116,10 +122,12 @@ async def process_next_job(
             ))
         pages = [page.text for page in stored_pages] if stored_pages else await run_extractor(path)
         pages = [text.replace("\x00", "") for text in pages]
-        if not stored_pages:
-            async with sessions() as session, session.begin():
-                if await _claimed_job(session, job_id, attempt) is None:
-                    return True
+        enough_text = bool(pages) and sum(bool(text.strip()) for text in pages) >= 0.4 * len(pages)
+        async with sessions() as session, session.begin():
+            job = await _claimed_job(session, job_id, attempt, queued_at)
+            if job is None:
+                return True
+            if not stored_pages:
                 document = await session.get(Document, document_id)
                 document.page_count = len(pages)
                 session.add_all([
@@ -127,7 +135,9 @@ async def process_next_job(
                                  text=text, has_text=bool(text.strip()))
                     for i, text in enumerate(pages, 1)
                 ])
-        if sum(bool(text.strip()) for text in pages) / len(pages) < 0.4:
+            if enough_text:
+                job.phase = "classifying" if doc_type is None else "generating"
+        if not enough_text:
             raise GenerationError("Most pages have no extractable text; use a text-based PDF")
         if client is None:
             client = OpenAICompatibleClient()
@@ -136,16 +146,23 @@ async def process_next_job(
             classification = (doc_type, confidence)
         quiz = None
         if not classification or classification[1] >= 0.7:
+            if classification:
+                async with sessions() as session, session.begin():
+                    job = await _claimed_job(session, job_id, attempt, queued_at)
+                    if job is None:
+                        return True
+                    job.phase = "generating"
             quiz = (await generate_notes(pages, count, difficulty, client) if doc_type == "notes"
                     else await generate_exam(pages, client))
         async with sessions() as session, session.begin():
-            job = await _claimed_job(session, job_id, attempt)
+            job = await _claimed_job(session, job_id, attempt, queued_at)
             if job is None:
                 return True
             document = await session.get(Document, document_id)
             if classification:
                 document.doc_type, document.doc_type_confidence = classification
             job.finished_at = datetime.now(UTC)
+            job.phase = None
             job.error = document.error_message = None
             job.status = document.status = "needs_confirmation" if quiz is None else "ready"
             if quiz is not None:
@@ -169,11 +186,12 @@ async def process_next_job(
                  "Unable to process PDF")
         # A failed quiz write has rolled back. Record the outcome in a new transaction.
         async with sessions() as session, session.begin():
-            job = await _claimed_job(session, job_id, attempt)
+            job = await _claimed_job(session, job_id, attempt, queued_at)
             if job is None:
                 return True
             document = await session.get(Document, document_id)
             job.finished_at = datetime.now(UTC)
+            job.phase = None
             job.error = document.error_message = error
             job.status = document.status = "failed"
             if classification:

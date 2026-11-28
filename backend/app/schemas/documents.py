@@ -1,7 +1,16 @@
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict
+
+
+class DocumentProgress(BaseModel):
+    stage: Literal[
+        "queued", "retrying", "processing", "extracting", "classifying", "generating",
+        "needs_confirmation", "ready", "failed",
+    ]
+    elapsed_seconds: int | None
 
 
 class DocumentResponse(BaseModel):
@@ -20,3 +29,4 @@ class DocumentResponse(BaseModel):
     difficulty: str
     error_message: str | None
     created_at: datetime
+    progress: DocumentProgress | None = None

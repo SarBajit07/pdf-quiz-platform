@@ -9,6 +9,44 @@ Implementation of the technical requirements in `pdf-quiz-platform-trd (2).md`.
 - `docker-compose.yml` - PostgreSQL and Redis for local development
 - `storage/` - placeholder for local uploaded-file storage
 
+## Quiz generation pipelines
+
+The same background worker handles PDF text extraction and runs either the
+notes pipeline or the exam pipeline based on the document type.
+
+```mermaid
+flowchart TD
+    accTitle: PDF quiz generation pipelines
+    accDescr: PDF upload queues a job in PostgreSQL. The worker extracts text, chooses the notes or exam pipeline, and saves the quiz. Low-confidence classification waits for user confirmation.
+
+    frontend["Next.js frontend"] -->|Upload PDF| api["FastAPI<br/>Validate upload"]
+    api -->|Store PDF| files["Shared upload storage"]
+    api -->|Enqueue job| queue[("PostgreSQL job queue")]
+    queue -->|Claim job| worker["Python worker<br/>Extract or reuse page text"]
+    files -->|Read PDF if no stored pages| worker
+    worker --> pages["Store new page text in PostgreSQL"]
+    pages --> type{"Document type"}
+
+    type -->|Auto| classify["Classify with the LLM"]
+    classify -->|Below 70% confidence| confirm["needs_confirmation<br/>User selects Notes or Exam"]
+    confirm -->|FastAPI requeues job| queue
+    classify -->|At least 70% confidence| route{"Notes or Exam?"}
+    type -->|User selected| route
+
+    route -->|Notes| notes["Generate questions from page-marked text"]
+    notes --> note_checks["Validate and deduplicate questions"]
+    route -->|Exam| exam["Extract questions and verify against PDF"]
+    exam --> exam_answers["Use the verified answer key<br/>or AI-solved answers for MCQs"]
+
+    note_checks --> saved[("PostgreSQL<br/>Save quiz and questions, mark ready")]
+    exam_answers --> saved
+    saved --> quiz["FastAPI serves the quiz to Next.js"]
+```
+
+Classification and both generation paths use the configured LLM provider. The
+frontend polls FastAPI for progress. Retryable errors return the job to the queue
+with a delay. Non-retryable errors and exhausted retries mark it `failed`.
+
 ## Prerequisites
 
 - Node.js 20+

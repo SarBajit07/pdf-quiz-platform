@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "QuillQuiz — Read closely. Remember deeply.",
+  title: "Easy Quiz — Read closely. Remember deeply.",
   description: "Turn your PDF notes and exam papers into practice quizzes.",
 };
 

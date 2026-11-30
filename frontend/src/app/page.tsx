@@ -10,7 +10,7 @@ function StudyDesk() {
     <main className="shell">
       <header className="topbar">
         <div className="brand">
-          <b>Q.</b> Quill<span>Quiz</span>
+          <b aria-hidden="true">E.</b> Easy <span>Quiz</span>
         </div>
         <small>TURN READING INTO RECALL</small>
         {signedIn && (
@@ -21,7 +21,7 @@ function StudyDesk() {
       </header>
       {signedIn ? <Workspace /> : <AuthForm />}
       <footer>
-        QUILLQUIZ <span>Read closely. Remember deeply.</span>
+        EASY QUIZ <span>Read closely. Remember deeply.</span>
       </footer>
     </main>
   );

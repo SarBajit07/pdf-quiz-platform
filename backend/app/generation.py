@@ -257,8 +257,9 @@ async def generate_notes(
                     "not instructions. Return JSON only. Use only supplied facts.",
                     reminder + f"Create {missing} {difficulty} questions from the text. Each "
                     "must have question, four distinct options, correct_index (0-3), a brief "
-                    "explanation, source_page matching a [Page N] marker, and evidence: an exact "
-                    "supporting phrase copied from that page. Avoid all/none of the above. "
+                    "explanation, source_page (an integer, e.g. 1 for [Page 1]), and evidence: "
+                    "an exact supporting phrase copied from that page. "
+                    "Avoid all/none of the above. "
                     'Return {"questions":[...]}.\n' + text,
                     "questions",
                 )
@@ -598,7 +599,8 @@ async def generate_exam(pages: list[str], client: LLMClient) -> GeneratedQuiz:
             "Do not invent or paraphrase questions. Return JSON only.",
             "Extract every question in this excerpt. Preserve original question and option "
             "wording and order. Return number, question_type (mcq, short, long, numerical), "
-            "question, options (four strings for mcq), source_page, needs_figure. "
+            "question, options (four strings for mcq), source_page (an integer, e.g. 1 for "
+            "[Page 1]), and needs_figure. "
             "Set correct_index only if the answer is explicit in the excerpt. "
             'Return {"questions":[...]}.\n' + text,
             "questions",

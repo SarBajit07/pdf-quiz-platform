@@ -11,7 +11,6 @@ class Settings(BaseSettings):
 
     app_env: str = "development"
     database_url: str = "postgresql+asyncpg://quiz:quiz@localhost:5432/quiz"
-    redis_url: str = "redis://localhost:6379/0"
 
     cors_origins: list[str] = ["http://localhost:3000"]
 

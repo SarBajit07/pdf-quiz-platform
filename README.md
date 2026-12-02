@@ -6,7 +6,7 @@ Implementation of the technical requirements in `pdf-quiz-platform-trd (2).md`.
 
 - `frontend/` - Next.js, TypeScript, Tailwind CSS
 - `backend/` - FastAPI, Pydantic, pytest
-- `docker-compose.yml` - PostgreSQL and Redis for local development
+- `docker-compose.yml` - PostgreSQL, API, and worker for local development
 - `storage/` - placeholder for local uploaded-file storage
 
 ## Quiz generation pipelines
@@ -47,67 +47,134 @@ Classification and both generation paths use the configured LLM provider. The
 frontend polls FastAPI for progress. Retryable errors return the job to the queue
 with a delay. Non-retryable errors and exhausted retries mark it `failed`.
 
-## Prerequisites
+## Local setup on Windows
 
-- Node.js 20+
-- Python 3.12+
-- Docker Desktop
-- Ollama optional for local LLM generation
+Use PowerShell, Docker Desktop with Linux containers, and Node.js 24. Install
+Python 3.13 and uv to run the backend or its tests directly on Windows.
 
-## Local setup
+### Run the backend with Compose
 
-1. Copy `.env.example` to `.env`.
-2. Start infrastructure:
+1. Start Docker Desktop. From the repository root, copy the example config
+   on a fresh checkout and set a long random `JWT_SECRET` in `.env`.
 
    ```powershell
-   docker compose up -d postgres redis
+   Copy-Item .env.example .env
    ```
 
-3. Start the API:
+2. Start Ollama on Windows and download the model specified in `.env`. The
+   template selects `qwen3.5:4b`. If you use a hosted provider instead, set
+   `LLM_PROVIDER`, `LLM_BASE_URL`, `LLM_API_KEY`, and `LLM_MODEL` in `.env`.
 
    ```powershell
-   cd backend
-   C:/Python313/python.exe -m uvicorn app.main:app --reload --port 8000
+   ollama pull qwen3.5:4b
    ```
 
-4. Start the frontend:
+3. Start PostgreSQL, apply migrations, and start the API and worker.
+
+   ```powershell
+   docker compose up -d --wait postgres
+   docker compose run --rm --build api uv run --no-sync alembic upgrade head
+   docker compose up -d --build api worker
+   ```
+
+   For Ollama, the worker uses `http://host.docker.internal:11434/v1` to reach
+   the server on Windows. Check the connection from the worker if jobs report
+   an unavailable provider. [Docker Desktop host networking](https://docs.docker.com/desktop/features/networking/networking-how-tos/)
+
+   ```powershell
+   docker compose exec worker uv run --no-sync python -c "from urllib.request import urlopen; print(urlopen('http://host.docker.internal:11434/api/tags', timeout=5).status)"
+   ```
+
+4. From the repository root, install and start the frontend.
 
    ```powershell
    cd frontend
-   npm run dev
+   npm.cmd ci
+   npm.cmd run dev
    ```
 
-- API health: http://localhost:8000/api/v1/health
-- API docs: http://localhost:8000/docs
-- Frontend: http://localhost:3000
+Open the frontend at http://localhost:3000, register, and upload a text-based
+PDF to verify generation. Check API health at http://localhost:8000/api/v1/health
+and open API docs at http://localhost:8000/docs. Inspect backend logs with
+`docker compose logs -f api worker` from the repository root.
 
-## Database migrations
+### Run the backend directly on Windows
 
-From the repository root, start PostgreSQL and apply the schema:
+Set up `.env` and the model as in steps 1 and 2. From the repository root,
+start PostgreSQL and create a separate database for PDFs stored on Windows.
+Run `createdb` once. If the Compose API is already running on port 8000,
+stop it and its worker with `docker compose stop api worker`.
+For an existing `.env`, keep the JSON value for `CORS_ORIGINS` in single
+quotes, as in `CORS_ORIGINS='["http://localhost:3000"]'`.
 
 ```powershell
-docker compose up -d postgres
-docker compose run --rm --build api uv run alembic upgrade head
+docker compose up -d --wait postgres
+docker compose exec postgres createdb -U quiz quiz_native
 ```
 
-For the database integration test, point both URLs at a dedicated PostgreSQL
-test database that already exists. Run these commands from `backend/` with
-the project's development dependencies installed:
+In each of two PowerShell terminals, run the following from the repository root.
+The API and worker use the same absolute storage path. For a hosted provider,
+keep its URL in `.env` and omit the `LLM_BASE_URL` override below.
 
 ```powershell
-$env:TEST_DATABASE_URL = 'postgresql+asyncpg://quiz:quiz@localhost:5432/quiz_test'
+$env:DATABASE_URL = 'postgresql+asyncpg://quiz:quiz@127.0.0.1:5432/quiz_native'
+$env:STORAGE_PATH = Join-Path (Get-Location).Path 'storage'
+$env:LLM_BASE_URL = 'http://127.0.0.1:11434/v1'
+cd backend
+```
+
+Install dependencies, apply migrations, and start the API in the first terminal.
+
+```powershell
+uv sync --locked --python 3.13
+uv run --no-sync --env-file ../.env alembic upgrade head
+uv run --no-sync --env-file ../.env uvicorn app.main:app --reload --port 8000
+```
+
+Start the worker in the second terminal after the migration finishes.
+Use the frontend commands from step 4.
+
+```powershell
+uv run --no-sync --env-file ../.env python -m app.worker
+```
+
+### Run checks locally
+
+In a separate PowerShell terminal at the repository root, start PostgreSQL and
+create the dedicated test database once. Point both database variables at it.
+
+```powershell
+docker compose up -d --wait postgres
+docker compose exec postgres createdb -U quiz quiz_test
+cd backend
+$env:TEST_DATABASE_URL = 'postgresql+asyncpg://quiz:quiz@127.0.0.1:5432/quiz_test'
 $env:DATABASE_URL = $env:TEST_DATABASE_URL
-python -m alembic upgrade head
-python -m pytest
+uv sync --locked --python 3.13
+uv run --no-sync ruff check .
+uv run --no-sync alembic upgrade head
+uv run --no-sync alembic check
+uv run --no-sync python -m pytest
 ```
+
+From `frontend/` in another terminal, run:
+
+```powershell
+npm.cmd ci
+npm.cmd run lint
+npm.cmd exec -- next typegen
+npm.cmd exec -- tsc --noEmit --incremental false
+npm.cmd run build
+```
+
+Pull-request CI runs the same checks with a fresh PostgreSQL 16 database. The
+backend smoke test uploads a real PDF, runs worker extraction and generation
+with a mocked LLM, submits an answer, and reloads the saved attempt.
 
 ## Current milestone
 
 Authentication is available at `/api/v1/auth/register`, `/api/v1/auth/login`,
 `/api/v1/auth/refresh`, and `/api/v1/auth/me`. Login returns a 15-minute access
-token and a seven-day refresh token. Refresh tokens rotate on use. Set
-`JWT_SECRET` to a unique long random value before running outside local development,
-and apply migration `0002` before using the auth endpoints.
+token and a seven-day refresh token. Refresh tokens rotate on use.
 
 PDF uploads are available at `POST /api/v1/documents` (Bearer token, multipart
 `file` and optional `doc_type=auto|notes|exam`). The API checks MIME, signature,
@@ -126,19 +193,10 @@ The worker stores page text and creates a quiz before setting the document to
 `{"doc_type":"notes"}` or `{"doc_type":"exam"}` to resume. This endpoint
 also corrects a type after a completed or failed job and requeues generation.
 
-Start the API and extraction worker with:
-
-```powershell
-docker compose up -d --build api worker
-```
-
-Apply migrations first. Both services mount the named `upload_data` volume at
+The Compose API and worker mount the named `upload_data` volume at
 `/app/storage`, which survives container replacement. Keep this volume together
 with database backups. Removing volumes explicitly removes the uploads.
 
-For native development, run `uv run python -m app.worker` from `backend/` in a
-second terminal. Set the same absolute `STORAGE_PATH` and `DATABASE_URL` for both
-processes (use a local database hostname rather than Compose's `postgres`).
 The worker polls the existing jobs table and reclaims jobs left processing for
 15 minutes after a crash. Extraction runs in a disposable subprocess with a
 120-second timeout. Temporary failures and timeouts retry up to three times

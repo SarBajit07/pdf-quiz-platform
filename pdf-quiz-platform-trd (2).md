@@ -78,22 +78,17 @@ The platform lets a user upload a PDF document and automatically turns it into a
 
 ## 5. System Architecture
 
-The system has five parts: a web client, a FastAPI service, a background worker, PostgreSQL, and object storage. The LLM is accessed through a provider-agnostic client (free cloud API, local server, or Claude), selected by configuration.
+The system has five parts: a web client, a FastAPI service, a background worker, PostgreSQL, and file storage. PostgreSQL also holds the durable job queue. The LLM is accessed through a provider-agnostic client (free cloud API, local server, or Claude), selected by configuration.
 
 ```text
  Client (React/Next.js)
         |  HTTPS / JSON
         v
- FastAPI service  ------>  PostgreSQL (users, documents, quizzes,
-        |                              questions, attempts, jobs)
-        |  enqueue job
-        v
- Redis queue  ------>  Worker (RQ/Celery)
-                          |-- load PDF from storage
-                          |-- extract text (pdfplumber / OCR)
-                          |-- chunk, call LLM provider, validate
-                          '-- write questions, update job status
- Object storage (S3 / Supabase / local disk in dev)
+ FastAPI service  ------>  PostgreSQL (application data and jobs)
+        |                         ^
+        |                         | claim jobs and save results
+        v                         |
+ Shared file storage  <-----  Python worker  ------>  LLM provider
 ```
 
 ### 5.1 Request Flow
@@ -112,7 +107,7 @@ The system has five parts: a web client, a FastAPI service, a background worker,
 | ORM / migrations | SQLAlchemy 2.0, Alembic | Mature, typed, versioned schema |
 | Validation | Pydantic v2 | Request/response and LLM output schemas |
 | PDF extraction | pdfplumber (primary), pytesseract (fallback) | Good text layout, OCR for scans |
-| Queue / workers | Redis + RQ (or Celery) | Simple background processing |
+| Queue / workers | PostgreSQL jobs table and Python worker | Durable jobs with transactional claims |
 | LLM | Pluggable: Gemini / Groq / OpenRouter (free cloud), Ollama / vLLM (local), Claude (optional, paid) | No vendor lock-in; free to run; same code for all |
 | Auth | JWT (python-jose or PyJWT), argon2 | Stateless sessions |
 | Storage | S3-compatible bucket | Durable, cheap file storage |
@@ -373,7 +368,6 @@ Every document goes through shared steps (validate, extract, clean, classify) an
 | Variable | Purpose |
 |---|---|
 | DATABASE_URL | PostgreSQL connection string |
-| REDIS_URL | Queue broker |
 | LLM_PROVIDER | Primary provider: gemini, groq, openrouter, ollama, vllm, or anthropic |
 | LLM_BASE_URL, LLM_API_KEY | Endpoint and key for the OpenAI-compatible providers (Ollama needs no real key) |
 | LLM_MODEL | Model name (copy exact IDs from the provider console; free-tier models are retired often) |
@@ -388,7 +382,7 @@ Every document goes through shared steps (validate, extract, clean, classify) an
 
 ### 11.2 Environments
 
-- **Local:** docker-compose with api, worker, postgres, redis, and local-disk storage; an optional ollama service (with GPU passthrough where available) for a fully offline setup.
+- **Local:** Docker Compose runs the API, worker, and PostgreSQL with a shared volume for PDFs. The worker can use Ollama on the host.
 - **Staging and production:** containerized API and worker behind HTTPS reverse proxy; managed PostgreSQL with daily backups; object storage bucket with private access.
 - **CI:** lint (ruff), type-check (mypy), tests (pytest), and migration check on every pull request.
 

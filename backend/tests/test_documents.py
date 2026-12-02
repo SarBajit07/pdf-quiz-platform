@@ -2,13 +2,15 @@ import asyncio
 import io
 import os
 import sys
+from collections.abc import Callable
+from ctypes import c_uint16
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from pypdfium2 import PdfDocument
+from pypdfium2 import PdfDocument, PdfObject, raw
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -133,6 +135,88 @@ async def document_sessions():
             await transaction.rollback()
     finally:
         await engine.dispose()
+
+
+async def test_upload_to_saved_attempt(
+    document_sessions: async_sessionmaker,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    evidence = "Mars is known as the Red Planet."
+    text = evidence + " Iron oxide gives its surface a reddish color."
+    pdf = PdfDocument.new()
+    page = pdf.new_page(612, 792)
+    text_object = PdfObject(raw.FPDFPageObj_NewTextObj(pdf, b"Helvetica", 12), pdf=pdf)
+    pdf_text = (c_uint16 * (len(text) + 1))(*map(ord, text), 0)
+    assert raw.FPDFText_SetText(text_object, pdf_text)
+    raw.FPDFPageObj_Transform(text_object, 1, 0, 0, 1, 72, 720)
+    page.insert_obj(text_object)
+    page.gen_content()
+    output = io.BytesIO()
+    pdf.save(output)
+    pdf.close()
+
+    class StubNotesLLM:
+        async def complete_json[T](
+            self, system: str, prompt: str, *, validate: Callable[[object], T],
+        ) -> tuple[T, str]:
+            assert f"[Page 1] {text}" in prompt
+            return validate({"questions": [{
+                "question": "Which planet is known as the Red Planet?",
+                "options": ["Mars", "Venus", "Mercury", "Jupiter"],
+                "correct_index": 0,
+                "explanation": evidence,
+                "source_page": 1,
+                "evidence": evidence,
+            }]}), "smoke-test"
+
+    async def override_session():
+        async with document_sessions() as session:
+            yield session
+
+    monkeypatch.setattr(settings, "storage_path", str(tmp_path))
+    monkeypatch.setitem(app.dependency_overrides, get_session, override_session)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        credentials = {"email": f"{uuid4()}@example.com", "password": "smoke-test-password"}
+        assert (await client.post("/api/v1/auth/register", json=credentials)).status_code == 201
+        login = await client.post("/api/v1/auth/login", json=credentials)
+        assert login.status_code == 200
+        client.headers["Authorization"] = f"Bearer {login.json()['access_token']}"
+
+        uploaded = await client.post(
+            "/api/v1/documents",
+            data={"doc_type": "notes", "num_questions": 5},
+            files={"file": ("mars.pdf", output.getvalue(), "application/pdf")},
+        )
+        assert uploaded.status_code == 201
+        assert uploaded.json()["status"] == "queued"
+        document_path = f"/api/v1/documents/{uploaded.json()['id']}"
+
+        assert await process_next_job(document_sessions, client=StubNotesLLM())
+        document = await client.get(document_path)
+        assert document.status_code == 200
+        assert document.json()["status"] == "ready", document.json()
+        assert document.json()["page_count"] == 1
+        assert document.json()["generated_question_count"] == 1
+
+        quiz = await client.get(f"{document_path}/quiz")
+        assert quiz.status_code == 200
+        question, = quiz.json()["questions"]
+        assert question["source_page"] == 1
+        assert "correct_index" not in question
+        attempts_path = f"/api/v1/quizzes/{quiz.json()['id']}/attempts"
+        submitted = await client.post(attempts_path, json={"answers": [{
+            "question_id": question["id"],
+            "selected_index": question["options"].index("Mars"),
+        }]})
+        assert submitted.status_code == 201
+        attempt = submitted.json()
+        assert attempt["score"] == attempt["total"] == 1
+        assert attempt["results"][0]["explanation"] == evidence
+
+        saved = await client.get(f"{attempts_path}/{attempt['id']}")
+        assert saved.status_code == 200
+        assert saved.json() == attempt
 
 
 async def test_worker_finishes_pending_pdf_deletion(document_sessions, tmp_path, monkeypatch):
